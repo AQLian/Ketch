@@ -12,9 +12,15 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Check runner Android SDK
-        run: sdkmanager --version
-      - run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
+      - name: Install required Android SDK packages
+        shell: bash
+        run: |
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          manager="$(find "$sdk/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)"
+          test -x "$manager"
+          "$manager" --version
+          "$manager" "platforms;android-34" "build-tools;34.0.0"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
