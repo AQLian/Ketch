@@ -15,6 +15,9 @@ internal interface DownloadDao {
     @Update
     suspend fun update(entity: DownloadEntity)
 
+    @Query("UPDATE downloads SET status = :status, lastModified = :now, totalBytes = COALESCE(:total, totalBytes), downloadedBytes = COALESCE(:downloaded, downloadedBytes), speedInBytePerMs = COALESCE(:speed, speedInBytePerMs), failureReason = COALESCE(:reason, failureReason), eTag = COALESCE(:etag, eTag) WHERE id = :id AND uuid = :uuid AND userAction = :action")
+    suspend fun updateWorkerState(id: Int, uuid: String, action: String, status: String, now: Long, total: Long?, downloaded: Long?, speed: Float?, reason: String?, etag: String?): Int
+
     @Query("SELECT * FROM downloads WHERE id = :id")
     suspend fun find(id: Int): DownloadEntity?
 
