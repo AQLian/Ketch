@@ -17,6 +17,10 @@ public sealed class CloudflareDownloadDemo : MonoBehaviour
     {
         if (Application.platform != RuntimePlatform.Android) { message = "Run on Android device."; return; }
         try {
+            using (var version = new AndroidJavaClass("android.os.Build$VERSION"))
+                if (version.GetStatic<int>("SDK_INT") >= 33 &&
+                    !UnityEngine.Android.Permission.HasUserAuthorizedPermission("android.permission.POST_NOTIFICATIONS"))
+                    UnityEngine.Android.Permission.RequestUserPermission("android.permission.POST_NOTIFICATIONS");
             client = new KetchClient();
             subscription = client.SubscribeAll(x => items = x ?? Array.Empty<DownloadInfo>(), e => message = e.Message);
         } catch (Exception e) { message = e.ToString(); }
