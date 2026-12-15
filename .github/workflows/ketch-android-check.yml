@@ -25,3 +25,14 @@ jobs:
         with:
           gradle-version: '8.7'
       - run: gradle :ketch:assembleDebug :ketch:testDebugUnitTest --stacktrace
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ketch-debug-aar
+          path: ketch/build/outputs/aar/*.aar
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ketch-unit-test-results
+          path: ketch/build/test-results/testDebugUnitTest/
+          if-no-files-found: warn
