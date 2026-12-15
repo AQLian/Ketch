@@ -1,60 +1,36 @@
-name: Unity Android APK
+name: Unity Android APK (local Windows)
 on:
   workflow_dispatch:
-  push:
-    branches: [Porting-to-Unity]
-    paths:
-      - 'UnityProject/**'
-      - 'ketch/**'
-      - '.github/workflows/unity-android.yml'
+permissions:
+  contents: read
 jobs:
-  export:
-    runs-on: ubuntu-latest
+  build:
+    if: github.ref == 'refs/heads/Porting-to-Unity'
+    runs-on: [self-hosted, Windows, X64, ketch-unity]
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
-      - name: Check Unity license configuration
+      - name: Build Unity APK
+        shell: powershell
         env:
-          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
-          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
-          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+          UNITY_EXE: ${{ vars.UNITY_EXE }}
+          GRADLE_HOME: ${{ vars.GRADLE_HOME }}
+          JAVA_HOME: ${{ vars.JAVA_HOME }}
         run: |
-          if [ -z "$UNITY_LICENSE" ] || [ -z "$UNITY_EMAIL" ] || [ -z "$UNITY_PASSWORD" ]; then
-            echo "::error::Configure Unity license credentials in repository Actions secrets before building."
-            exit 1
-          fi
-      - name: Export Unity Gradle project
-        uses: game-ci/unity-builder@v4
-        env:
-          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
-          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
-          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
-        with:
-          projectPath: UnityProject
-          unityVersion: 2021.3.45f1
-          targetPlatform: Android
-          buildMethod: KetchBatchExport.Export
-          customParameters: -ketchExportPath /github/workspace/AndroidExport
-          allowDirtyBuild: true
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.7'
-      - name: Prepare Android export
-        shell: pwsh
-        run: ./UnityProject/Tools/prepare-export.ps1 -ExportPath ./AndroidExport
-      - name: Build APK
-        working-directory: AndroidExport
-        run: |
-          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          manager="$(find "$sdk/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)"
-          "$manager" "platforms;android-34" "build-tools;34.0.0"
-          printf 'sdk.dir=%s\n' "$sdk" > local.properties
-          gradle :launcher:assembleDebug --stacktrace
+          $ErrorActionPreference = 'Stop'
+          foreach ($p in @($env:UNITY_EXE,$env:GRADLE_HOME,$env:JAVA_HOME)) {
+            if (!$p -or !(Test-Path $p)) { throw 'Configure valid local tool paths in repository Actions variables' }
+          }
+          $export = Join-Path $env:RUNNER_TEMP "ketch-export-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          & ./UnityProject/Tools/build-unity.ps1 -UnityExe $env:UNITY_EXE -ExportPath $export -GradleHome $env:GRADLE_HOME -JavaHome $env:JAVA_HOME
       - uses: actions/upload-artifact@v4
         with:
           name: ketch-unity-debug-apk
-          path: AndroidExport/launcher/build/outputs/apk/**/*.apk
+          path: ${{ runner.temp }}/ketch-export-${{ github.run_id }}-${{ github.run_attempt }}/launcher/build/outputs/apk/**/*.apk
           if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: unity-export-log
+          path: ${{ runner.temp }}/ketch-export-${{ github.run_id }}-${{ github.run_attempt }}-unity.log
+          if-no-files-found: warn

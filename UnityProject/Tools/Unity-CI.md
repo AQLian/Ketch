@@ -1,5 +1,9 @@
-# Unity APK CI
+# Local Windows Unity runner
 
-For the current Unity license-file workflow, configure UNITY_LICENSE, UNITY_EMAIL and UNITY_PASSWORD in repository Settings > Secrets and variables > Actions. Use a valid license compatible with the Unity version and GameCI; consult https://game.ci/docs/github/activation/ for your license type. Never commit credentials or paste them into chat. Other license types may require adjusting the workflow.
+Use a dedicated trusted Windows machine or isolated VM. Do not attach a personal machine to a public repository runner: untrusted workflow code can execute locally. Prefer a private repository with restricted write access. This workflow is manual only and checks the integration branch; that check alone is not a security boundary.
 
-Pushes to Porting-to-Unity affecting the Unity project, Ketch or this workflow trigger the APK build. After success, download ketch-unity-debug-apk from the run's Artifacts section. No APK has yet been verified. The workflow checks credentials before starting Unity; passing that check does not prove activation succeeds.
+In repository Settings > Actions > Runners, add a Windows x64 runner with custom label ketch-unity. Follow GitHub's generated registration commands. Run interactively as the Windows user whose Unity Personal license is activated, not as a service account. Install Unity 2021.3.45f1 with Android Build Support, SDK/NDK and OpenJDK, plus external JDK 17 and Gradle 8.7. Set repository Actions variables UNITY_EXE, GRADLE_HOME, JAVA_HOME to actual local paths. No Unity credentials are required by this workflow.
+
+Run Unity Android APK (local Windows) on Porting-to-Unity if available in Actions. GitHub requires a manually dispatched workflow to exist on the default branch; if it is not available, use the local build-unity.ps1 script instead until a trusted default-branch workflow is authorized. Do not modify master without approval.
+
+Download ketch-unity-debug-apk from successful run artifacts. Build and device testing remain unverified.
