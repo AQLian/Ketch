@@ -121,10 +121,10 @@ object UnityKetchBridge {
     @JvmStatic fun queryTags(tags: Array<String>, callback: Callback) = launch(callback) { models(api().getDownloadModelByTags(tags.toList())) }
     @JvmStatic fun queryStatuses(statuses: Array<String>, callback: Callback) = launch(callback) { models(api().getDownloadModelByStatuses(statuses.map { Status.valueOf(it) })) }
     @JvmStatic fun contentLength(url: String, headersJson: String, callback: Callback) = launch(callback) {
-        JSONObject().put("length", api().getContentLength(url, headers(JSONObject(headersJson)))).toString()
+        JSONObject().put("length", api().getContentLength(url, headers(JSONObject().put("headers", JSONObject(headersJson))))).toString()
     }
     @JvmStatic fun contentValid(url: String, etag: String, headersJson: String, callback: Callback) = launch(callback) {
-        JSONObject().put("valid", api().isContentValid(url, headers(JSONObject(headersJson)), etag)).toString()
+        JSONObject().put("valid", api().isContentValid(url, headers(JSONObject().put("headers", JSONObject(headersJson))), etag)).toString()
     }
 
     private val nextSubscription = AtomicLong()
