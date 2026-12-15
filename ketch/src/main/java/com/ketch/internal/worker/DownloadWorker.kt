@@ -16,8 +16,12 @@ import com.ketch.internal.utils.FileUtil
 import com.ketch.internal.utils.UserAction
 import com.ketch.internal.utils.WorkUtil
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.GlobalScope
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import java.net.SocketTimeoutException
+import java.net.ConnectException
+import java.net.UnknownHostException
+import java.net.SocketException
 import java.io.File
 
 internal class DownloadWorker(
@@ -65,6 +69,9 @@ internal class DownloadWorker(
         }
 
         val downloadService = RetrofitInstance.getDownloadService()
+        val workUuid = workerParameters.id.toString()
+        suspend fun currentEntity() = downloadDao.find(id)?.takeIf { it.uuid == workUuid }
+        if (currentEntity() == null) return Result.failure()
 
         return try {
             downloadNotificationManager?.sendUpdateNotification()?.let {
@@ -82,7 +89,7 @@ internal class DownloadWorker(
             if (latestETag != existingETag) {
                 FileUtil.deleteFileIfExists(path = dirPath, name = fileName)
                 FileUtil.createTempFileIfNotExists(path = dirPath, fileName = fileName)
-                downloadDao.find(id)?.copy(
+                currentEntity()?.copy(
                     eTag = latestETag,
                     lastModified = System.currentTimeMillis()
                 )?.let { downloadDao.update(it) }
@@ -103,7 +110,7 @@ internal class DownloadWorker(
                 headers = headers,
                 onStart = { length ->
 
-                    downloadDao.find(id)?.copy(
+                    currentEntity()?.copy(
                         totalBytes = length,
                         status = Status.STARTED.toString(),
                         lastModified = System.currentTimeMillis()
@@ -127,7 +134,7 @@ internal class DownloadWorker(
 
                         progressPercentage = progress
 
-                        downloadDao.find(id)?.copy(
+                        currentEntity()?.copy(
                             downloadedBytes = downloadedBytes,
                             speedInBytePerMs = speed,
                             status = Status.PROGRESS.toString(),
@@ -157,7 +164,7 @@ internal class DownloadWorker(
 
             val total = if (totalLength > 0) totalLength else File(dirPath, fileName).length()
 
-            downloadDao.find(id)?.copy(
+            currentEntity()?.copy(
                 totalBytes = total,
                 downloadedBytes = total,
                 status = Status.SUCCESS.toString(),
@@ -168,62 +175,62 @@ internal class DownloadWorker(
                 totalLength = total
             )
             Result.success()
-        } catch (e: Exception) {
-            GlobalScope.launch {
-                if (e is CancellationException) {
-                    if (downloadDao.find(id)?.userAction == UserAction.PAUSE.toString()) {
-
-                        downloadDao.find(id)?.copy(
+        } catch (e: CancellationException) {
+            withContext(NonCancellable) {
+                val entity = currentEntity()
+                when (entity?.userAction) {
+                    UserAction.PAUSE.toString() -> {
+                        downloadDao.update(entity.copy(
                             status = Status.PAUSED.toString(),
                             lastModified = System.currentTimeMillis()
-                        )?.let { downloadDao.update(it) }
-                        val downloadEntity = downloadDao.find(id)
-                        if (downloadEntity != null) {
-                            val currentProgress = if (downloadEntity.totalBytes != 0L) {
-                                ((downloadEntity.downloadedBytes * MAX_PERCENT) / downloadEntity.totalBytes).toInt()
-                            } else {
-                                0
-                            }
-                            downloadNotificationManager?.sendDownloadPausedNotification(
-                                currentProgress = currentProgress
-                            )
-                        }
-
-                    } else {
-
-                        downloadDao.find(id)?.copy(
+                        ))
+                        val progress = if (entity.totalBytes > 0)
+                            ((entity.downloadedBytes.toDouble() / entity.totalBytes) * MAX_PERCENT).toInt().coerceIn(0, MAX_PERCENT)
+                        else 0
+                        downloadNotificationManager?.sendDownloadPausedNotification(currentProgress = progress)
+                    }
+                    UserAction.CANCEL.toString() -> {
+                        downloadDao.update(entity.copy(
                             status = Status.CANCELLED.toString(),
                             lastModified = System.currentTimeMillis()
-                        )?.let { downloadDao.update(it) }
+                        ))
                         FileUtil.deleteFileIfExists(dirPath, fileName)
                         downloadNotificationManager?.sendDownloadCancelledNotification()
-
                     }
-                } else {
-
-                    downloadDao.find(id)?.copy(
-                        status = Status.FAILED.toString(),
-                        failureReason = e.message ?: "",
-                        lastModified = System.currentTimeMillis()
-                    )?.let { downloadDao.update(it) }
-                    val downloadEntity = downloadDao.find(id)
-                    if (downloadEntity != null) {
-                        val currentProgress = if (downloadEntity.totalBytes != 0L) {
-                            ((downloadEntity.downloadedBytes * MAX_PERCENT) / downloadEntity.totalBytes).toInt()
-                        } else {
-                            0
-                        }
-                        downloadNotificationManager?.sendDownloadFailedNotification(
-                            currentProgress = currentProgress
-                        )
+                    else -> {
+                        // WorkManager stopped the worker; preserve the partial file.
+                        if (entity != null) downloadDao.update(entity.copy(
+                            status = Status.QUEUED.toString(),
+                            lastModified = System.currentTimeMillis()
+                        ))
                     }
                 }
             }
-            Result.failure(
-                workDataOf(ExceptionConst.KEY_EXCEPTION to e.message)
-            )
+            throw e
+        } catch (e: Exception) {
+            val entity = currentEntity() ?: return Result.failure()
+            val transient = e is SocketTimeoutException || e is ConnectException ||
+                e is UnknownHostException || e is SocketException
+            if (transient && runAttemptCount < 3 &&
+                entity.userAction != UserAction.CANCEL.toString() &&
+                entity.userAction != UserAction.PAUSE.toString()) {
+                downloadDao.update(entity.copy(
+                    status = Status.QUEUED.toString(),
+                    failureReason = e.message ?: "",
+                    lastModified = System.currentTimeMillis()
+                ))
+                return Result.retry()
+            }
+            downloadDao.update(entity.copy(
+                status = Status.FAILED.toString(),
+                failureReason = e.message ?: "",
+                lastModified = System.currentTimeMillis()
+            ))
+            val progress = if (entity.totalBytes > 0)
+                ((entity.downloadedBytes.toDouble() / entity.totalBytes) * MAX_PERCENT).toInt().coerceIn(0, MAX_PERCENT)
+            else 0
+            downloadNotificationManager?.sendDownloadFailedNotification(currentProgress = progress)
+            Result.failure(workDataOf(ExceptionConst.KEY_EXCEPTION to e.message))
         }
-
     }
-
 }
