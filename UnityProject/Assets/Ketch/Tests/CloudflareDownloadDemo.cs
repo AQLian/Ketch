@@ -1,0 +1,75 @@
+using System;
+using System.IO;
+using UnityEngine;
+using Ketch.Unity;
+
+public sealed class CloudflareDownloadDemo : MonoBehaviour
+{
+    const string Endpoint = "https://speed.cloudflare.com/__down?bytes=";
+    KetchClient client;
+    IDisposable subscription;
+    DownloadInfo[] items = Array.Empty<DownloadInfo>();
+    string message = "";
+    Vector2 scroll;
+    bool busy;
+
+    void Start()
+    {
+        if (Application.platform != RuntimePlatform.Android) { message = "Run on Android device."; return; }
+        try {
+            client = new KetchClient();
+            subscription = client.SubscribeAll(x => items = x ?? Array.Empty<DownloadInfo>(), e => message = e.Message);
+        } catch (Exception e) { message = e.ToString(); }
+    }
+
+    async void StartDownloads(int count, long bytes, bool wrongLength = false)
+    {
+        if (busy || client == null) return;
+        busy = true;
+        try {
+            var dir = Path.Combine(Application.persistentDataPath, "KetchTests");
+            Directory.CreateDirectory(dir);
+            for (int i = 0; i < count; i++) {
+                var id = await client.DownloadAsync(new DownloadRequest {
+                    Url = Endpoint + bytes,
+                    Path = dir,
+                    FileName = Guid.NewGuid().ToString("N") + ".bin",
+                    Tag = "cloudflare-test",
+                    ExpectedLength = bytes + (wrongLength ? 1 : 0)
+                });
+                message = "Queued " + id;
+            }
+        } catch (Exception e) { message = e.ToString(); }
+        finally { busy = false; }
+    }
+
+    void OnGUI()
+    {
+        GUILayout.BeginArea(new Rect(10, 10, Screen.width - 20, Screen.height - 20));
+        GUILayout.Label(message);
+        if (client != null) {
+            if (GUILayout.Button("Download 1 MB")) StartDownloads(1, 1000000);
+            if (GUILayout.Button("Download 3 x 10 MB")) StartDownloads(3, 10000000);
+            if (GUILayout.Button("Download 100 MB (pause/background test)")) StartDownloads(1, 100000000);
+            if (GUILayout.Button("Reject wrong expected length")) StartDownloads(1, 1000000, true);
+            scroll = GUILayout.BeginScrollView(scroll);
+            foreach (var item in items) {
+                if (item == null || item.tag != "cloudflare-test") continue;
+                GUILayout.Label(item.id + " " + item.status + " " + item.progress + "% " + item.failureReason);
+                GUILayout.BeginHorizontal();
+                if (GUILayout.Button("Pause")) client.Pause(item.id);
+                if (GUILayout.Button("Resume")) client.Resume(item.id);
+                if (GUILayout.Button("Cancel")) client.Cancel(item.id);
+                if (GUILayout.Button("Retry")) client.Retry(item.id);
+                GUILayout.EndHorizontal();
+                if (item.Status == DownloadStatus.SUCCESS) {
+                    var file = new FileInfo(Path.Combine(item.path, item.fileName));
+                    GUILayout.Label(file.Exists ? "Actual bytes: " + file.Length : "Missing file");
+                }
+            }
+            GUILayout.EndScrollView();
+        }
+        GUILayout.EndArea();
+    }
+    void OnDestroy() { subscription?.Dispose(); }
+}
