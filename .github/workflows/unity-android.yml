@@ -1,0 +1,44 @@
+name: Unity Android APK
+on:
+  workflow_dispatch:
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Export Unity Gradle project
+        uses: game-ci/unity-builder@v4
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        with:
+          projectPath: UnityProject
+          unityVersion: 2021.3.45f1
+          targetPlatform: Android
+          buildMethod: KetchBatchExport.Export
+          customParameters: -ketchExportPath /github/workspace/AndroidExport
+          allowDirtyBuild: true
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Prepare Android export
+        shell: pwsh
+        run: ./UnityProject/Tools/prepare-export.ps1 -ExportPath ./AndroidExport
+      - name: Build APK
+        working-directory: AndroidExport
+        run: |
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          manager="$(find "$sdk/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)"
+          "$manager" "platforms;android-34" "build-tools;34.0.0"
+          printf 'sdk.dir=%s\n' "$sdk" > local.properties
+          gradle :launcher:assembleDebug --stacktrace
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ketch-unity-debug-apk
+          path: AndroidExport/launcher/build/outputs/apk/**/*.apk
+          if-no-files-found: error

@@ -50,6 +50,11 @@ public sealed class CloudflareDownloadDemo : MonoBehaviour
     void OnGUI()
     {
         GUILayout.BeginArea(new Rect(10, 10, Screen.width - 20, Screen.height - 20));
+        GUI.skin.label.wordWrap = true;
+        GUI.skin.label.fontSize = Mathf.Max(16, Screen.width / 38);
+        GUI.skin.button.fontSize = Mathf.Max(16, Screen.width / 42);
+        GUILayout.Label("Ketch / Cloudflare download test");
+        GUILayout.Label("Endpoint: " + Endpoint);
         GUILayout.Label(message);
         if (client != null) {
             if (GUILayout.Button("Download 1 MB")) StartDownloads(1, 1000000);
@@ -60,6 +65,14 @@ public sealed class CloudflareDownloadDemo : MonoBehaviour
             foreach (var item in items) {
                 if (item == null || item.tag != "cloudflare-test") continue;
                 GUILayout.Label(item.id + " " + item.status + " " + item.progress + "% " + item.failureReason);
+                GUILayout.Label("URL: " + item.url);
+                GUILayout.Label("Total: " + item.total + " bytes | Approx. downloaded: " +
+                    (long)(item.total * (Mathf.Clamp(item.progress, 0, 100) / 100.0)) + " bytes");
+                GUILayout.Label("Speed: " + (item.speedInBytePerMs * 1000 / 1024).ToString("F1") + " KiB/s");
+                var bar = GUILayoutUtility.GetRect(1, 24, GUILayout.ExpandWidth(true));
+                GUI.Box(bar, "");
+                GUI.Box(new Rect(bar.x, bar.y, bar.width * Mathf.Clamp01(item.progress / 100f), bar.height), "");
+                GUI.Label(bar, item.progress + "%");
                 GUILayout.BeginHorizontal();
                 if (GUILayout.Button("Pause")) client.Pause(item.id);
                 if (GUILayout.Button("Resume")) client.Resume(item.id);
