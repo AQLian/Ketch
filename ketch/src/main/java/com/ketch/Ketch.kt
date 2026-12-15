@@ -193,6 +193,9 @@ class Ketch private constructor(
         metaData: String = "",
         headers: HashMap<String, String> = hashMapOf(),
         supportPauseResume: Boolean = true,
+        expectedLength: Long? = null,
+        expectedMd5: String? = null,
+        expectedSha256: String? = null,
     ): Int {
         val downloadRequest = prepareDownloadRequest(
             url = url,
@@ -202,6 +205,9 @@ class Ketch private constructor(
             headers = headers,
             metaData = metaData,
             supportPauseResume = supportPauseResume,
+            expectedLength = expectedLength,
+            expectedMd5 = expectedMd5,
+            expectedSha256 = expectedSha256,
         )
         downloadManager.downloadAsync(downloadRequest)
         return downloadRequest.id
@@ -226,6 +232,9 @@ class Ketch private constructor(
         metaData: String = "",
         headers: HashMap<String, String> = hashMapOf(),
         supportPauseResume: Boolean = true,
+        expectedLength: Long? = null,
+        expectedMd5: String? = null,
+        expectedSha256: String? = null,
     ): Int {
         val downloadRequest = mutex.withLock {
             prepareDownloadRequest(
@@ -236,6 +245,9 @@ class Ketch private constructor(
                 headers = headers,
                 metaData = metaData,
                 supportPauseResume = supportPauseResume,
+                expectedLength = expectedLength,
+                expectedMd5 = expectedMd5,
+                expectedSha256 = expectedSha256,
             )
         }
         downloadManager.download(downloadRequest)
@@ -551,10 +563,17 @@ class Ketch private constructor(
         headers: HashMap<String, String>,
         metaData: String,
         supportPauseResume: Boolean,
+        expectedLength: Long? = null,
+        expectedMd5: String? = null,
+        expectedSha256: String? = null,
     ): DownloadRequest {
         require(url.isNotEmpty() && path.isNotEmpty() && fileName.isNotEmpty()) {
             "Missing ${if (url.isEmpty()) "url" else if (path.isEmpty()) "path" else "fileName"}"
         }
+
+        require(expectedLength == null || expectedLength >= 0)
+        require(expectedMd5 == null || expectedMd5.matches(Regex("[0-9a-fA-F]{32}")))
+        require(expectedSha256 == null || expectedSha256.matches(Regex("[0-9a-fA-F]{64}")))
 
         // This will create a temp file which will be renamed after successful download.
         // This will also make sure each file name is unique.
@@ -569,6 +588,9 @@ class Ketch private constructor(
             headers = headers,
             metaData = metaData,
             supportPauseResume = supportPauseResume,
+            expectedLength = expectedLength,
+            expectedMd5 = expectedMd5,
+            expectedSha256 = expectedSha256,
         )
 
         return downloadRequest

@@ -13,4 +13,7 @@ internal data class DownloadRequest(
     val headers: HashMap<String, String> = hashMapOf(),
     val metaData: String = "",
     val supportPauseResume: Boolean = true,
+    val expectedLength: Long? = null,
+    val expectedMd5: String? = null,
+    val expectedSha256: String? = null,
 )

@@ -95,7 +95,10 @@ internal class DownloadWorker(
                 path = dirPath,
                 fileName = fileName,
                 supportPauseResume = supportPauseResume,
-                downloadService = downloadService
+                downloadService = downloadService,
+                expectedFileLength = downloadRequest.expectedLength,
+                expectedMd5 = downloadRequest.expectedMd5,
+                expectedSha256 = downloadRequest.expectedSha256
             ).download(
                 headers = headers,
                 onStart = { length ->

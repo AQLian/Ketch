@@ -26,5 +26,10 @@ internal data class DownloadEntity(
     var eTag: String = "",
     var userAction: String = UserAction.DEFAULT.toString(),
     var metaData: String = "",
-    var failureReason: String = ""
+    var failureReason: String = "",
+    @androidx.room.ColumnInfo(defaultValue = "1")
+    var supportPauseResume: Boolean = true,
+    var expectedLength: Long? = null,
+    var expectedMd5: String? = null,
+    var expectedSha256: String? = null
 )

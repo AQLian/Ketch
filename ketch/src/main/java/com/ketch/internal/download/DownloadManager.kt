@@ -190,6 +190,10 @@ internal class DownloadManager(
                     uuid = downloadWorkRequest.id.toString(),
                     lastModified = System.currentTimeMillis(),
                     userAction = UserAction.START.toString(),
+                    supportPauseResume = downloadRequest.supportPauseResume,
+                    expectedLength = downloadRequest.expectedLength,
+                    expectedMd5 = downloadRequest.expectedMd5,
+                    expectedSha256 = downloadRequest.expectedSha256,
                     metaData = downloadRequest.metaData
                 )
             )
@@ -219,6 +223,10 @@ internal class DownloadManager(
                     tag = downloadEntity.tag,
                     id = downloadEntity.id,
                     headers = WorkUtil.jsonToHashMap(downloadEntity.headersJson),
+                    supportPauseResume = downloadEntity.supportPauseResume,
+                    expectedLength = downloadEntity.expectedLength,
+                    expectedMd5 = downloadEntity.expectedMd5,
+                    expectedSha256 = downloadEntity.expectedSha256,
                     metaData = downloadEntity.metaData
                 )
             )
@@ -284,6 +292,10 @@ internal class DownloadManager(
                     tag = downloadEntity.tag,
                     id = downloadEntity.id,
                     headers = WorkUtil.jsonToHashMap(downloadEntity.headersJson),
+                    supportPauseResume = downloadEntity.supportPauseResume,
+                    expectedLength = downloadEntity.expectedLength,
+                    expectedMd5 = downloadEntity.expectedMd5,
+                    expectedSha256 = downloadEntity.expectedSha256,
                     metaData = downloadEntity.metaData
                 )
             )

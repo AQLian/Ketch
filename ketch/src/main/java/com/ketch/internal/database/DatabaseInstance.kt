@@ -24,5 +24,12 @@ internal object DatabaseInstance {
             context.applicationContext,
             DownloadDatabase::class.java,
             "ketch_downloader"
-        ).fallbackToDestructiveMigration().build()
+        ).addMigrations(object : androidx.room.migration.Migration(1, 2) {
+            override fun migrate(database: androidx.sqlite.db.SupportSQLiteDatabase) {
+                database.execSQL("ALTER TABLE downloads ADD COLUMN supportPauseResume INTEGER NOT NULL DEFAULT 1")
+                database.execSQL("ALTER TABLE downloads ADD COLUMN expectedLength INTEGER")
+                database.execSQL("ALTER TABLE downloads ADD COLUMN expectedMd5 TEXT")
+                database.execSQL("ALTER TABLE downloads ADD COLUMN expectedSha256 TEXT")
+            }
+        }).fallbackToDestructiveMigration().build()
 }

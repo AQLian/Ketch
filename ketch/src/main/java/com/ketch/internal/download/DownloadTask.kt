@@ -4,6 +4,7 @@ import com.ketch.internal.network.DownloadService
 import com.ketch.internal.utils.DownloadConst
 import com.ketch.internal.utils.FileUtil
 import java.io.File
+import kotlinx.coroutines.ensureActive
 import java.io.FileOutputStream
 import java.io.IOException
 
@@ -13,6 +14,9 @@ internal class DownloadTask(
     private val fileName: String,
     private val supportPauseResume: Boolean = true,
     private val downloadService: DownloadService,
+    private val expectedFileLength: Long? = null,
+    private val expectedMd5: String? = null,
+    private val expectedSha256: String? = null,
 ) {
 
     companion object {
@@ -143,6 +147,35 @@ internal class DownloadTask(
             throw IOException("Temporary file length mismatch")
         }
         val tempFileLength = tempFile.length()
+        try {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                if (expectedFileLength != null && tempFileLength != expectedFileLength)
+                    throw IOException("Expected file length mismatch")
+                val digests = listOfNotNull(
+                    expectedMd5?.let { java.security.MessageDigest.getInstance("MD5") to it },
+                    expectedSha256?.let { java.security.MessageDigest.getInstance("SHA-256") to it }
+                )
+                if (digests.isNotEmpty()) {
+                    tempFile.inputStream().buffered().use { input ->
+                        val buffer = ByteArray(65536)
+                        while (true) {
+                            kotlin.coroutines.coroutineContext.ensureActive()
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            digests.forEach { it.first.update(buffer, 0, count) }
+                        }
+                    }
+                    for ((digest, expected) in digests) {
+                        val actual = digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+                        if (!actual.equals(expected, ignoreCase = true))
+                            throw IOException("${digest.algorithm} mismatch")
+                    }
+                }
+            }
+        } catch (e: IOException) {
+            tempFile.delete()
+            throw e
+        }
         require(tempFile.renameTo(file)) { "Temp file rename failed" }
 
         onProgress.invoke(tempFileLength, tempFileLength, 0F)
