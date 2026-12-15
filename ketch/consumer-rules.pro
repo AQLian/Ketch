@@ -1,0 +1,2 @@
+-keep class com.ketch.unity.UnityKetchBridge { *; }
+-keep interface com.ketch.unity.UnityKetchBridge$Callback { *; }
