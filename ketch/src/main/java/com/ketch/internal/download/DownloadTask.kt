@@ -31,7 +31,7 @@ internal class DownloadTask(
         val file = File(path, fileName)
         val tempFile = FileUtil.getTempFileForFile(file)
 
-        if (tempFile.exists()) {
+        if (supportPauseResume && tempFile.exists()) {
             rangeStart = tempFile.length()
         }
 
@@ -50,6 +50,7 @@ internal class DownloadTask(
             response = downloadService.getUrl(url, headers)
         }
 
+        if (rangeStart > 0 && response.code() == 200) rangeStart = 0
         val responseBody = response.body()
 
         if (response.code() !in VALUE_200..VALUE_299 ||
@@ -60,6 +61,7 @@ internal class DownloadTask(
             )
         }
 
+        val expectedLength = responseBody.contentLength().let { if (it >= 0) it + rangeStart else -1L }
         var totalBytes = responseBody.contentLength()
 
         // pause resume not supported if we can not get content length or not supported by user
@@ -72,7 +74,7 @@ internal class DownloadTask(
         var progressBytes = 0L
 
         responseBody.byteStream().use { inputStream ->
-            FileOutputStream(tempFile,true).use { outputStream ->
+            FileOutputStream(tempFile, rangeStart > 0).use { outputStream ->
 
                 if (rangeStart != 0L) {
                     progressBytes = rangeStart
@@ -100,7 +102,6 @@ internal class DownloadTask(
                         speed = tempBytes.toFloat() / ((finalTime - progressInvokeTime).toFloat())
                         tempBytes = 0L
                         progressInvokeTime = System.currentTimeMillis()
-                        if (progressBytes > totalBytes) progressBytes = totalBytes
                         if(totalBytes > 0) {
                             onProgress.invoke(
                                 progressBytes,
@@ -114,6 +115,9 @@ internal class DownloadTask(
             }
         }
 
+        if (expectedLength >= 0 && tempFile.length() != expectedLength) {
+            throw IOException("Temporary file length mismatch")
+        }
         require(tempFile.renameTo(file)) { "Temp file rename failed" }
 
         return totalBytes
