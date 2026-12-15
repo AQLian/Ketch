@@ -44,6 +44,8 @@ internal class DownloadTask(
                 response.raw().request().url().toString()
             )
         ) {
+            response.body()?.close()
+            response.errorBody()?.close()
             FileUtil.deleteFileIfExists(path, fileName)
             headers.remove(DownloadConst.RANGE_HEADER)
             rangeStart = 0
@@ -56,12 +58,35 @@ internal class DownloadTask(
         if (response.code() !in VALUE_200..VALUE_299 ||
             responseBody == null
         ) {
+            responseBody?.close()
+            response.errorBody()?.close()
             throw IOException(
                 "Something went wrong, response code: ${response.code()}, responseBody null: ${responseBody == null}"
             )
         }
 
-        val expectedLength = responseBody.contentLength().let { if (it >= 0) it + rangeStart else -1L }
+        val expectedLength = if (response.code() == 206) {
+            val match = Regex("bytes ([0-9]+)-([0-9]+)/([0-9]+)", RegexOption.IGNORE_CASE)
+                .matchEntire(response.headers()["Content-Range"].orEmpty().trim())
+            val start = match?.groupValues?.get(1)?.toLongOrNull()
+            val end = match?.groupValues?.get(2)?.toLongOrNull()
+            val total = match?.groupValues?.get(3)?.toLongOrNull()
+            val bodyLength = responseBody.contentLength()
+            if (start == null || end == null || total == null ||
+                start != rangeStart || end < start || end >= total ||
+                end != total - 1 || (bodyLength >= 0 && bodyLength != end - start + 1)
+            ) {
+                responseBody.close()
+                throw IOException("Invalid Content-Range for download")
+            }
+            total
+        } else {
+            if (response.code() != 200) {
+                responseBody.close()
+                throw IOException("Unexpected download response: ${response.code()}")
+            }
+            responseBody.contentLength()
+        }
         var totalBytes = responseBody.contentLength()
 
         // pause resume not supported if we can not get content length or not supported by user
@@ -111,16 +136,17 @@ internal class DownloadTask(
                         }
                     }
                 }
-                onProgress.invoke(totalBytes, totalBytes, 0F)
             }
         }
 
         if (expectedLength >= 0 && tempFile.length() != expectedLength) {
             throw IOException("Temporary file length mismatch")
         }
+        val tempFileLength = tempFile.length()
         require(tempFile.renameTo(file)) { "Temp file rename failed" }
 
-        return totalBytes
+        onProgress.invoke(tempFileLength, tempFileLength, 0F)
+        return tempFileLength
     }
 
     private fun isRedirection(requestUrl: String): Boolean {
