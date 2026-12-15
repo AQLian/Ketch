@@ -8,6 +8,9 @@ import com.ketch.DownloadModel
 import com.ketch.DownloadConfig
 import com.ketch.NotificationConfig
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.collect
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import org.json.JSONObject
 import org.json.JSONArray
 
@@ -122,5 +125,31 @@ object UnityKetchBridge {
     }
     @JvmStatic fun contentValid(url: String, etag: String, headersJson: String, callback: Callback) = launch(callback) {
         JSONObject().put("valid", api().isContentValid(url, headers(JSONObject(headersJson)), etag)).toString()
+    }
+
+    private val nextSubscription = AtomicLong()
+    private val subscriptions = ConcurrentHashMap<Long, Job>()
+
+    @JvmStatic fun subscribeAll(callback: Callback): Long {
+        val source = api()
+        val token = nextSubscription.incrementAndGet()
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                source.observeDownloads().collect { callback.onSuccess(models(it)) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                callback.onError(e.message ?: e.javaClass.simpleName)
+            } finally {
+                subscriptions.remove(token)
+            }
+        }
+        subscriptions[token] = job
+        job.start()
+        return token
+    }
+
+    @JvmStatic fun unsubscribe(token: Long) {
+        subscriptions.remove(token)?.cancel()
     }
 }

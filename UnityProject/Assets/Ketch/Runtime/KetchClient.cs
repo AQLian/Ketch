@@ -152,5 +152,64 @@ namespace Ketch.Unity
             Invoke("contentLength", s => JsonUtility.FromJson<LengthResult>(s).length, url, HeaderJson(headers));
         public Task<bool> ContentValidAsync(string url, string etag, Dictionary<string,string> headers = null) =>
             Invoke("contentValid", s => JsonUtility.FromJson<ValidResult>(s).valid, url, etag, HeaderJson(headers));
+
+        // Emits complete Room snapshots, including the initial state.
+        // Dispose on the Unity main thread to stop observation, not downloads.
+        public IDisposable SubscribeAll(Action<DownloadInfo[]> onChanged, Action<Exception> onError = null)
+        {
+            if (onChanged == null) throw new ArgumentNullException(nameof(onChanged));
+            if (Thread.CurrentThread.ManagedThreadId != threadId)
+                throw new InvalidOperationException("Subscribe on Unity main thread.");
+            var subscription = new Subscription(this, onChanged, onError);
+            subscription.Start();
+            return subscription;
+        }
+
+        sealed class Subscription : IDisposable
+        {
+            readonly KetchClient owner;
+            readonly Action<DownloadInfo[]> changed;
+            readonly Action<Exception> failed;
+            Callback callback;
+            long token;
+            bool disposed;
+            public Subscription(KetchClient owner, Action<DownloadInfo[]> changed, Action<Exception> failed)
+            { this.owner = owner; this.changed = changed; this.failed = failed; }
+
+            public void Start()
+            {
+                callback = new Callback((json, error) => owner.main.Post(_ =>
+                {
+                    if (disposed) return;
+                    if (error != null)
+                    {
+                        Dispose();
+                        failed?.Invoke(error);
+                        return;
+                    }
+                    DownloadInfo[] items;
+                    try { items = ParseItems(json); }
+                    catch (Exception e) { Dispose(); failed?.Invoke(e); return; }
+                    changed(items);
+                }, null));
+                owner.pending.Add(callback);
+                try
+                {
+                    using (var bridge = new AndroidJavaClass(Bridge))
+                        token = bridge.CallStatic<long>("subscribeAll", callback);
+                }
+                catch { owner.pending.Remove(callback); throw; }
+            }
+
+            public void Dispose()
+            {
+                if (disposed) return;
+                if (Thread.CurrentThread.ManagedThreadId != owner.threadId)
+                    throw new InvalidOperationException("Dispose on Unity main thread.");
+                disposed = true;
+                try { owner.Call("unsubscribe", token); }
+                finally { owner.pending.Remove(callback); callback = null; }
+            }
+        }
     }
 }
