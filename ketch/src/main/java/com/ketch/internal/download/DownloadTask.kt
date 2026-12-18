@@ -1,7 +1,8 @@
 package com.ketch.internal.download
 
 import com.ketch.internal.network.DownloadService
-import com.ketch.internal.utils.DownloadConst
+import retrofit2.Response
+import okhttp3.ResponseBody
 import com.ketch.internal.utils.FileUtil
 import java.io.File
 import kotlinx.coroutines.ensureActive
@@ -20,107 +21,76 @@ internal class DownloadTask(
 ) {
 
     companion object {
-        private const val VALUE_200 = 200
-        private const val VALUE_299 = 299
         private const val TIME_TO_TRIGGER_PROGRESS = 1500
     }
 
     suspend fun download(
         headers: MutableMap<String, String> = mutableMapOf(),
+        previous: ResumeInfo = ResumeInfo(),
+        beforeWrite: suspend () -> Unit = {},
+        onResponse: suspend (ResumeInfo, Long) -> Unit = { _, _ -> },
         onStart: suspend (totalBytes: Long) -> Unit,
         onProgress: suspend (progressBytes: Long, totalBytes: Long, speed: Float) -> Unit
     ): Long {
 
-        var rangeStart = 0L
         val file = File(path, fileName)
         val tempFile = FileUtil.getTempFileForFile(file)
+        val validator = previous.ifRange()
+        val hasDigest = !expectedMd5.isNullOrBlank() || !expectedSha256.isNullOrBlank()
+        val local = tempFile.length()
+        var offset = if (supportPauseResume && (validator != null || hasDigest) &&
+            (previous.total <= 0 || local < previous.total) &&
+            (expectedFileLength == null || local < expectedFileLength)) local else 0L
 
-        if (supportPauseResume && tempFile.exists()) {
-            rangeStart = tempFile.length()
+        // OkHttp may transparently decompress a full GET but not a ranged GET.
+        // Keep the same identity representation for both, without mutating caller headers.
+        val base = headers.filterKeys { key ->
+            !key.equals("Range", true) && !key.equals("If-Range", true) &&
+                !key.equals("Accept-Encoding", true)
+        } + ("Accept-Encoding" to "identity")
+        val request = base.toMutableMap()
+        if (offset > 0) {
+            request["Range"] = "bytes=$offset-"
+            if (validator != null) request["If-Range"] = validator
         }
-
-        if (rangeStart != 0L) {
-            headers[DownloadConst.RANGE_HEADER] = "bytes=$rangeStart-"
-        }
-
-        var response = downloadService.getUrl(url, headers)
-        if (response.code() == DownloadConst.HTTP_RANGE_NOT_SATISFY || isRedirection(
-                response.raw().request().url().toString()
-            )
-        ) {
-            response.body()?.close()
+        var response = downloadService.getUrl(url, request)
+        if (offset > 0 && response.code() == 416) {
             response.errorBody()?.close()
-            FileUtil.deleteFileIfExists(path, fileName)
-            headers.remove(DownloadConst.RANGE_HEADER)
-            rangeStart = 0
-            response = downloadService.getUrl(url, headers)
+            offset = 0L
+            response = downloadService.getUrl(url, base)
         }
-
-        if (rangeStart > 0 && response.code() == 200) rangeStart = 0
-        val responseBody = response.body()
-
-        if (response.code() !in VALUE_200..VALUE_299 ||
-            responseBody == null
-        ) {
-            responseBody?.close()
+        if (response.code() == 200) offset = 0L
+        val body = response.body() ?: run {
             response.errorBody()?.close()
-            throw IOException(
-                "Something went wrong, response code: ${response.code()}, responseBody null: ${responseBody == null}"
-            )
+            throw IOException("Download HTTP ${response.code()}")
         }
-
-        val expectedLength = if (response.code() == 206) {
-            val match = Regex("bytes ([0-9]+)-([0-9]+)/([0-9]+)", RegexOption.IGNORE_CASE)
-                .matchEntire(response.headers()["Content-Range"].orEmpty().trim())
-            val start = match?.groupValues?.get(1)?.toLongOrNull()
-            val end = match?.groupValues?.get(2)?.toLongOrNull()
-            val total = match?.groupValues?.get(3)?.toLongOrNull()
-            val bodyLength = responseBody.contentLength()
-            if (start == null || end == null || total == null ||
-                start != rangeStart || end < start || end >= total ||
-                end != total - 1 || (bodyLength >= 0 && bodyLength != end - start + 1)
-            ) {
-                responseBody.close()
-                throw IOException("Invalid Content-Range for download")
-            }
-            total
-        } else {
-            if (response.code() != 200) {
-                responseBody.close()
-                throw IOException("Unexpected download response: ${response.code()}")
-            }
-            responseBody.contentLength()
-        }
-        var totalBytes = responseBody.contentLength()
-
-        // pause resume not supported if we can not get content length or not supported by user
-        if (totalBytes < 0 || supportPauseResume.not()) {
-            totalBytes = 0
-        } else {
-            totalBytes += rangeStart
-        }
-
-        var progressBytes = 0L
-
-        responseBody.byteStream().use { inputStream ->
-            FileOutputStream(tempFile, rangeStart > 0).use { outputStream ->
-
-                if (rangeStart != 0L) {
-                    progressBytes = rangeStart
-                }
-
-                onStart.invoke(totalBytes)
-
+        val expectedLength = body.use { responseBody ->
+            val length = validate(response, responseBody.contentLength(), previous, offset)
+            val totalBytes = if (supportPauseResume && length > 0) length else 0L
+            val info = previous.fromResponse(response.headers(), totalBytes, offset > 0)
+            kotlin.coroutines.coroutineContext.ensureActive()
+            beforeWrite()
+            if (offset > 0 && tempFile.length() != offset)
+                throw IOException("Temporary file changed during request")
+            // Truncate old bytes before recording a replacement validator.
+            FileOutputStream(tempFile, offset > 0).use { outputStream ->
+                onResponse(info, offset)
+                onStart(totalBytes)
+                var progressBytes = offset
+                val inputStream = responseBody.byteStream()
                 val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
                 var bytes = inputStream.read(buffer)
                 var tempBytes = 0L
                 var progressInvokeTime = System.currentTimeMillis()
                 var speed: Float
 
-                onProgress.invoke(0L, 0L, 0F)
+                onProgress.invoke(offset, totalBytes, 0F)
 
                 while (bytes >= 0) {
 
+                    kotlin.coroutines.coroutineContext.ensureActive()
+                    if (length >= 0 && bytes > length - progressBytes)
+                        throw IOException("Response exceeds declared download length")
                     outputStream.write(buffer, 0, bytes)
                     progressBytes += bytes
                     tempBytes += bytes
@@ -141,6 +111,7 @@ internal class DownloadTask(
                     }
                 }
             }
+            length
         }
 
         if (expectedLength >= 0 && tempFile.length() != expectedLength) {
@@ -182,7 +153,41 @@ internal class DownloadTask(
         return tempFileLength
     }
 
-    private fun isRedirection(requestUrl: String): Boolean {
-        return requestUrl != url
+    private fun validate(
+        response: Response<ResponseBody>, bodyLength: Long, previous: ResumeInfo, offset: Long
+    ): Long {
+        val headers = response.headers()
+        if (headers.values("Content-Encoding").any { !it.equals("identity", true) })
+            throw IOException("Unexpected content encoding")
+        val length = when (response.code()) {
+            200 -> {
+                if (headers["Content-Range"] != null) throw IOException("Content-Range on full GET")
+                if (bodyLength >= 0) bodyLength else expectedFileLength ?: -1L
+            }
+            206 -> {
+                val range = headers.values("Content-Range").singleOrNull().orEmpty().trim()
+                val match = Regex("bytes ([0-9]+)-([0-9]+)/([0-9]+)", RegexOption.IGNORE_CASE)
+                    .matchEntire(range)
+                val start = match?.groupValues?.get(1)?.toLongOrNull()
+                val end = match?.groupValues?.get(2)?.toLongOrNull()
+                val total = match?.groupValues?.get(3)?.toLongOrNull()
+                if (offset <= 0 || start != offset || end == null || total == null ||
+                    end < offset || end != total - 1 ||
+                    (previous.total > 0 && total != previous.total) ||
+                    (bodyLength >= 0 && bodyLength != total - offset))
+                    throw IOException("Invalid Content-Range for download")
+                val validator = previous.ifRange()
+                if (validator != null) {
+                    val key = if (previous.etag.isEmpty()) "Last-Modified" else "ETag"
+                    if (headers.values(key).any { it != validator })
+                        throw IOException("Conflicting $key on resumed download")
+                }
+                total
+            }
+            else -> throw IOException("Unexpected download response: ${response.code()}")
+        }
+        if (expectedFileLength != null && length != expectedFileLength)
+            throw IOException("Expected file length mismatch")
+        return length
     }
 }

@@ -12,6 +12,13 @@ internal interface DownloadDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(entity: DownloadEntity)
 
+    @Query("""UPDATE downloads SET status = :status, lastModified = :now,
+        totalBytes = :total, downloadedBytes = :offset, speedInBytePerMs = 0,
+        eTag = :etag, remoteLastModified = :modified, responseDate = :date
+        WHERE id = :id AND uuid = :uuid AND userAction = :action""")
+    suspend fun startResponse(id: Int, uuid: String, action: String, status: String,
+        now: Long, total: Long, offset: Long, etag: String, modified: String?, date: String?): Int
+
     @Update
     suspend fun update(entity: DownloadEntity)
 

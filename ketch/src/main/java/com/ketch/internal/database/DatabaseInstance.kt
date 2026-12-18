@@ -31,5 +31,10 @@ internal object DatabaseInstance {
                 database.execSQL("ALTER TABLE downloads ADD COLUMN expectedMd5 TEXT")
                 database.execSQL("ALTER TABLE downloads ADD COLUMN expectedSha256 TEXT")
             }
+        }, object : androidx.room.migration.Migration(2, 3) {
+            override fun migrate(database: androidx.sqlite.db.SupportSQLiteDatabase) {
+                database.execSQL("ALTER TABLE downloads ADD COLUMN remoteLastModified TEXT")
+                database.execSQL("ALTER TABLE downloads ADD COLUMN responseDate TEXT")
+            }
         }).fallbackToDestructiveMigration().build()
 }

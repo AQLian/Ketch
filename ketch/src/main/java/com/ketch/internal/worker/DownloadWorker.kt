@@ -7,7 +7,7 @@ import androidx.work.workDataOf
 import com.ketch.Status
 import com.ketch.internal.database.DatabaseInstance
 import com.ketch.internal.download.DownloadTask
-import com.ketch.internal.download.ApiResponseHeaderChecker
+import com.ketch.internal.download.ResumeInfo
 import com.ketch.internal.network.RetrofitInstance
 import com.ketch.internal.notification.DownloadNotificationManager
 import com.ketch.internal.utils.DownloadConst
@@ -93,18 +93,6 @@ internal class DownloadWorker(
                 )
             }
 
-            val latestETag =
-                ApiResponseHeaderChecker(downloadRequest.url, downloadService, headers)
-                    .getHeaderValue(DownloadConst.ETAG_HEADER) ?: ""
-
-            val existingETag = downloadDao.find(id)?.eTag ?: ""
-
-            if (latestETag != existingETag) {
-                FileUtil.deleteFileIfExists(path = dirPath, name = fileName)
-                FileUtil.createTempFileIfNotExists(path = dirPath, fileName = fileName)
-                requireState(Status.QUEUED.toString(), etag = latestETag)
-            }
-
             var progressPercentage = -1
 
             val totalLength = DownloadTask(
@@ -118,9 +106,19 @@ internal class DownloadWorker(
                 expectedSha256 = downloadRequest.expectedSha256
             ).download(
                 headers = headers,
-                onStart = { length ->
-
-                    requireState(Status.STARTED.toString(), total = length)
+                previous = ResumeInfo(initial.eTag, initial.remoteLastModified,
+                    initial.responseDate, initial.totalBytes),
+                beforeWrite = {
+                    if (currentEntity()?.userAction != activeAction)
+                        throw CancellationException("Download ownership or user action changed")
+                },
+                onResponse = { info, offset ->
+                    if (downloadDao.startResponse(id, workUuid, activeAction, Status.STARTED.toString(),
+                            System.currentTimeMillis(), info.total, offset, info.etag,
+                            info.lastModified, info.date) != 1)
+                        throw CancellationException("Download ownership or user action changed")
+                },
+                onStart = { _ ->
 
                     setProgress(
                         workDataOf(

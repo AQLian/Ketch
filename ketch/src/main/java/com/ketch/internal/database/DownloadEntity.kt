@@ -23,6 +23,8 @@ internal data class DownloadEntity(
     var speedInBytePerMs: Float = 0f,
     var uuid: String = "",
     var lastModified: Long = 0,
+    var remoteLastModified: String? = null,
+    var responseDate: String? = null,
     var eTag: String = "",
     var userAction: String = UserAction.DEFAULT.toString(),
     var metaData: String = "",
