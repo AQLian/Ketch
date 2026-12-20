@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using UnityEngine;
 using Ketch.Unity;
+using Cysharp.Threading.Tasks;
 
 public sealed class CloudflareDownloadDemo : MonoBehaviour
 {
@@ -15,9 +16,10 @@ public sealed class CloudflareDownloadDemo : MonoBehaviour
 
     void Start()
     {
-        if (Application.platform != RuntimePlatform.Android && Application.platform != RuntimePlatform.IPhonePlayer)
+        if (Application.platform != RuntimePlatform.Android && Application.platform != RuntimePlatform.IPhonePlayer &&
+            Application.platform != RuntimePlatform.WindowsEditor && Application.platform != RuntimePlatform.WindowsPlayer)
         {
-            message = "Run on an Android or iOS device.";
+            message = "Run on Windows, Android or iOS.";
             return;
         }
         try {
@@ -31,7 +33,7 @@ public sealed class CloudflareDownloadDemo : MonoBehaviour
         } catch (Exception e) { message = e.ToString(); }
     }
 
-    async void StartDownloads(int count, long bytes, bool wrongLength = false)
+    async UniTask StartDownloads(int count, long bytes, bool wrongLength = false)
     {
         if (busy || client == null) return;
         busy = true;
@@ -62,10 +64,10 @@ public sealed class CloudflareDownloadDemo : MonoBehaviour
         GUILayout.Label("Endpoint: " + Endpoint);
         GUILayout.Label(message);
         if (client != null) {
-            if (GUILayout.Button("Download 1 MB")) StartDownloads(1, 1000000);
-            if (GUILayout.Button("Download 3 x 10 MB")) StartDownloads(3, 10000000);
-            if (GUILayout.Button("Download 100 MB (pause/background test)")) StartDownloads(1, 100000000);
-            if (GUILayout.Button("Reject wrong expected length")) StartDownloads(1, 1000000, true);
+            if (GUILayout.Button("Download 1 MB")) StartDownloads(1, 1000000).Forget();
+            if (GUILayout.Button("Download 3 x 10 MB")) StartDownloads(3, 10000000).Forget();
+            if (GUILayout.Button("Download 100 MB (pause/background test)")) StartDownloads(1, 100000000).Forget();
+            if (GUILayout.Button("Reject wrong expected length")) StartDownloads(1, 1000000, true).Forget();
             scroll = GUILayout.BeginScrollView(scroll);
             foreach (var item in items) {
                 if (item == null || item.tag != "cloudflare-test") continue;

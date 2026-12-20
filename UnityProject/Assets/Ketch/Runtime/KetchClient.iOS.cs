@@ -5,7 +5,7 @@ using System.Globalization;
 using System.Linq;
 using System.Net.Http;
 using System.Runtime.InteropServices;
-using System.Threading.Tasks;
+using Cysharp.Threading.Tasks;
 
 namespace Ketch.Unity
 {
@@ -39,7 +39,7 @@ namespace Ketch.Unity
 
         static string IosArguments(object[] args) => "[" + string.Join(",", args.Select(IosValue)) + "]";
 
-        static async Task<T> IosInvoke<T>(string method, Func<string,T> parse, object[] args)
+        static async UniTask<T> IosInvoke<T>(string method, Func<string,T> parse, object[] args)
         {
             if (method == "contentLength" || method == "contentValid")
                 return parse(await ProbeIos(method, args));
@@ -47,7 +47,7 @@ namespace Ketch.Unity
         }
 
         static readonly HttpClient Probes = new HttpClient();
-        static async Task<string> ProbeIos(string method, object[] args)
+        static async UniTask<string> ProbeIos(string method, object[] args)
         {
             using (var request = new HttpRequestMessage(HttpMethod.Head, (string)args[0]))
             {
@@ -71,12 +71,12 @@ namespace Ketch.Unity
             bool disposed;
             public IosSubscription(Action<DownloadInfo[]> changed, Action<Exception> failed)
             {
-                Observe(changed, failed);
+                Observe(changed, failed).Forget();
             }
 
-            async void Observe(Action<DownloadInfo[]> changed, Action<Exception> failed)
+            async UniTask Observe(Action<DownloadInfo[]> changed, Action<Exception> failed)
             {
-                await Task.Yield();
+                await UniTask.Yield();
                 string previous = null;
                 try
                 {
@@ -85,7 +85,7 @@ namespace Ketch.Unity
                         string json = IosSend("queryAll", "[]");
                         if (json != previous) changed(ParseItems(json));
                         previous = json;
-                        await Task.Delay(300);
+                        await UniTask.Delay(300, ignoreTimeScale: true);
                     }
                 }
                 catch (Exception e) { disposed = true; if (failed != null) failed(e); else UnityEngine.Debug.LogException(e); }
