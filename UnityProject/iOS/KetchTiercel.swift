@@ -24,6 +24,13 @@ private func relativePath(_ path: String) throws -> String {
     return relative
 }
 
+// Raw values are the Unity DownloadStatus wire format and existing journal values.
+// DEFAULT is a C# parse fallback, never a native transition.
+private enum JobStatus: String, Codable {
+    case queued = "QUEUED", started = "STARTED", progress = "PROGRESS"
+    case paused = "PAUSED", success = "SUCCESS", failed = "FAILED", cancelled = "CANCELLED"
+}
+
 private final class Job: Codable {
     var id = 0
     let url: String
@@ -36,7 +43,10 @@ private final class Job: Codable {
     let expectedLength: Int64?
     let expectedMd5: String?
     let expectedSha256: String?
-    var status = "QUEUED"
+    var status: JobStatus = .queued
+    // Optional so journals written before attempt accounting still decode.
+    var attemptStartBytes: Int64?
+    var downloadedBytes: Int64?
     var timeQueued = now()
     var lastModified = now()
     var failureReason = ""
@@ -83,7 +93,8 @@ private final class Job: Codable {
 
     func snapshot() -> [String:Any] {
         return ["id":id, "url":url, "path":directory.path, "fileName":fileName,
-                "tag":tag ?? "", "metaData":metaData ?? "", "status":status,
+                "tag":tag ?? "", "metaData":metaData ?? "", "status":status.rawValue,
+                "downloadedBytes":downloadedBytes ?? 0, "supportPauseResume":supportPauseResume,
                 "timeQueued":timeQueued, "lastModified":lastModified, "total":total,
                 "progress":progress, "failureReason":failureReason,
                 "speedInBytePerMs":speedInBytePerMs, "eTag":eTag]
@@ -161,11 +172,14 @@ private func verify(_ file: URL, length: Int64?, md5: String?, sha256: String?) 
             }
             for job in state.jobs {
                 if let task = transfer(job) {
-                    if ["SUCCESS","CANCELLED"].contains(job.status) {
+                    if job.attemptStartBytes == nil {
+                        job.attemptStartBytes = max(0, task.progress.completedUnitCount)
+                    }
+                    if [JobStatus.success, .cancelled].contains(job.status) {
                         manager.remove(task, completely: true)
                     } else { observe(task, job) }
-                } else if ["QUEUED","PROGRESS","STARTED","PAUSED"].contains(job.status) {
-                    set(job, "FAILED", "Transfer missing after restart. Retry required.")
+                } else if [JobStatus.queued, .progress, .started, .paused].contains(job.status) {
+                    set(job, .failed, "Transfer missing after restart. Retry required.")
                 }
             }
         } catch { storageError = error }
@@ -186,12 +200,12 @@ private func verify(_ file: URL, length: Int64?, md5: String?, sha256: String?) 
         try JSONEncoder().encode(state).write(to: journalURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 
-    private func set(_ job: Job, _ status: String, _ reason: String = "") {
+    private func set(_ job: Job, _ status: JobStatus, _ reason: String = "") {
         guard job.status != status || job.failureReason != reason else { return }
         job.status = status
         job.failureReason = reason
         job.lastModified = now()
-        if status != "PROGRESS" { job.speedInBytePerMs = 0 }
+        if status != .progress { job.speedInBytePerMs = 0 }
         do { try save() } catch { storageError = error }
     }
 
@@ -201,8 +215,13 @@ private func verify(_ file: URL, length: Int64?, md5: String?, sha256: String?) 
     }
 
     private func observe(_ task: DownloadTask, _ job: Job) {
-        task.progress(onMainQueue: true) { [weak self, weak job] t in
-            if let j = job { self?.refresh(t, j) }
+        // Inspect the status on Tiercel's callback queue. It can change before
+        // the main queue processes a waiting, suspension or completion callback.
+        task.progress(onMainQueue: false) { [weak self, weak job] t in
+            let wrote = t.status == .running
+            DispatchQueue.main.async {
+                if let j = job { self?.refresh(t, j, didWrite: wrote) }
+            }
         }
         task.completion(onMainQueue: true) { [weak self, weak job] t in
             if let j = job { self?.refresh(t, j) }
@@ -210,21 +229,34 @@ private func verify(_ file: URL, length: Int64?, md5: String?, sha256: String?) 
         refresh(task, job)
     }
 
-    private func refresh(_ task: DownloadTask, _ job: Job) {
-        guard task.fileName == job.stage, !["SUCCESS","CANCELLED"].contains(job.status),
+    private func refresh(_ task: DownloadTask, _ job: Job, didWrite: Bool = false) {
+        guard task.fileName == job.stage, ![JobStatus.success, .cancelled].contains(job.status),
               state.jobs.contains(where: { $0 === job }), !verifying.contains(job.stage) else { return }
+        let bytes = max(0, task.progress.completedUnitCount)
+        job.downloadedBytes = bytes
         if task.progress.totalUnitCount > 0 { job.total = task.progress.totalUnitCount }
         job.progress = Int(max(0, min(99, task.progress.fractionCompleted * 100)))
-        job.speedInBytePerMs = Double(task.speed) / 1000
+        job.speedInBytePerMs = 0
         if let tag = task.response?.allHeaderFields.first(where: {
             String(describing: $0.key).lowercased() == "etag"
         })?.value as? String { job.eTag = tag }
         switch task.status {
-        case .waiting: set(job, "QUEUED")
-        case .running: set(job, "PROGRESS")
-        case .suspended: set(job, "PAUSED")
-        case .failed: set(job, "FAILED", task.error?.localizedDescription ?? "Transfer failed")
-        case .canceled, .removed: set(job, "CANCELLED")
+        case .waiting: set(job, .queued)
+        case .running:
+            // Running includes connection setup and a resumed task's existing bytes.
+            // A real write also covers a server restart below the previous offset.
+            let baseline = job.attemptStartBytes ?? bytes
+            if bytes < baseline { job.attemptStartBytes = 0 }
+            if job.status != .progress {
+                set(job, .started)
+                if bytes > baseline || (didWrite && bytes > 0) {
+                    set(job, .progress)
+                }
+            }
+            if job.status == .progress { job.speedInBytePerMs = Double(task.speed) / 1000 }
+        case .suspended: set(job, .paused)
+        case .failed: set(job, .failed, task.error?.localizedDescription ?? "Transfer failed")
+        case .canceled, .removed: set(job, .cancelled)
         case .succeeded: publish(task, job)
         default: break
         }
@@ -240,7 +272,7 @@ private func verify(_ file: URL, length: Int64?, md5: String?, sha256: String?) 
             DispatchQueue.main.async {
                 self.verifying.remove(stage)
                 guard self.state.jobs.contains(where: { $0 === job }),
-                      job.stage == stage, job.status != "CANCELLED" else { return }
+                      job.stage == stage, job.status != .cancelled else { return }
                 do {
                     let size = try result.get()
                     guard try relativePath(job.directory.path) == job.path else { throw Problem("Destination changed") }
@@ -255,10 +287,11 @@ private func verify(_ file: URL, length: Int64?, md5: String?, sha256: String?) 
                     }
                     job.progress = 100
                     job.total = size
-                    self.set(job, "SUCCESS")
+                    job.downloadedBytes = size
+                    self.set(job, .success)
                 } catch {
                     job.stage = UUID().uuidString
-                    self.set(job, "FAILED", error.localizedDescription)
+                    self.set(job, .failed, error.localizedDescription)
                 }
                 if self.storageError == nil { self.manager.remove(task, completely: true) }
             }
@@ -267,14 +300,20 @@ private func verify(_ file: URL, length: Int64?, md5: String?, sha256: String?) 
 
     private func start(_ job: Job) throws {
         if let task = transfer(job) {
-            set(job, "QUEUED")
-            manager.start(task)
+            job.attemptStartBytes = max(0, task.progress.completedUnitCount)
+            set(job, .queued)
+            manager.start(task, onMainQueue: true) { [weak self, weak job] t in
+                if let j = job { self?.refresh(t, j) }
+            }
             return
         }
         guard manager.fetchTask(job.url) == nil else { throw Problem("URL already in use or finishing cleanup") }
-        set(job, "QUEUED")
+        job.attemptStartBytes = 0
+        job.downloadedBytes = 0
+        job.progress = 0
+        set(job, .queued)
         guard let task = manager.download(job.url, headers: job.headers, fileName: job.stage) else {
-            set(job, "FAILED", "Cannot create transfer")
+            set(job, .failed, "Cannot create transfer")
             throw Problem(job.failureReason)
         }
         observe(task, job)
@@ -285,7 +324,7 @@ private func verify(_ file: URL, length: Int64?, md5: String?, sha256: String?) 
         guard manager.fetchTask(job.url) == nil,
               !state.jobs.contains(where: {
                   $0.destination.path.lowercased() == job.destination.path.lowercased() ||
-                  ($0.url == job.url && !["SUCCESS","CANCELLED"].contains($0.status))
+                  ($0.url == job.url && ![JobStatus.success, .cancelled].contains($0.status))
               }) else { throw Problem("URL or destination already registered. Clear the old record first.") }
         job.id = state.nextID
         state.nextID += 1
@@ -301,8 +340,8 @@ private func verify(_ file: URL, length: Int64?, md5: String?, sha256: String?) 
         case "Before": return job.lastModified < ((arg as? NSNumber)?.int64Value ?? 0)
         case "Tag": return (job.tag ?? "") == (arg as? String ?? "")
         case "Tags": return (arg as? [String])?.contains(job.tag ?? "") == true
-        case "Status": return job.status == (arg as? String)
-        case "Statuses": return (arg as? [String])?.contains(job.status) == true
+        case "Status": return job.status.rawValue == (arg as? String)
+        case "Statuses": return (arg as? [String])?.contains(job.status.rawValue) == true
         case "Ids": return (arg as? [Int])?.contains(job.id) == true
         case "Id", "": return job.id == (arg as? Int)
         default: return false
@@ -315,16 +354,16 @@ private func verify(_ file: URL, length: Int64?, md5: String?, sha256: String?) 
         case "pause":
             if job.supportPauseResume, let t = task, !verifying.contains(job.stage) { manager.suspend(t) }
         case "resume":
-            if job.status == "PAUSED" { try start(job) }
+            if job.status == .paused { try start(job) }
         case "retry":
-            if job.status == "FAILED" || job.status == "CANCELLED" { try start(job) }
+            if job.status == .failed || job.status == .cancelled { try start(job) }
         case "cancel":
-            guard job.status != "SUCCESS" && job.status != "CANCELLED" else { return }
+            guard job.status != .success && job.status != .cancelled else { return }
             job.stage = UUID().uuidString
-            set(job, "CANCELLED")
+            set(job, .cancelled)
             if let t = task { manager.remove(t, completely: true) }
         case "clear":
-            if deleteFile && job.status == "SUCCESS" && disk.fileExists(atPath: job.destination.path) {
+            if deleteFile && job.status == .success && disk.fileExists(atPath: job.destination.path) {
                 guard try relativePath(job.directory.path) == job.path else { throw Problem("Destination changed") }
                 guard unlink(job.destination.path) == 0 else { throw Problem("Cannot delete destination") }
             }
@@ -357,7 +396,7 @@ private func verify(_ file: URL, length: Int64?, md5: String?, sha256: String?) 
         else { throw Problem("Invalid command") }
         let selector = String(method.dropFirst(action.count))
         // Reconciliation can change native state without invoking task completion.
-        for job in state.jobs where !["SUCCESS", "CANCELLED"].contains(job.status) {
+        for job in state.jobs where ![JobStatus.success, .cancelled].contains(job.status) {
             if let task = transfer(job) { refresh(task, job) }
         }
         let jobs = state.jobs.filter { matches($0, selector, args.first) }
