@@ -35,7 +35,7 @@ namespace Ketch.Unity
         public readonly Dictionary<string, string> Headers = new Dictionary<string, string>();
     }
 
-    public sealed class KetchClient
+    public sealed partial class KetchClient
     {
         const string Bridge = "com.ketch.unity.UnityKetchBridge";
         readonly SynchronizationContext main;
@@ -48,20 +48,29 @@ namespace Ketch.Unity
 
         public KetchClient(KetchConfig config = null)
         {
-            if (Application.platform != RuntimePlatform.Android)
-                throw new PlatformNotSupportedException("Ketch requires Android.");
             main = SynchronizationContext.Current ?? throw new InvalidOperationException("Initialize on Unity main thread.");
             threadId = Thread.CurrentThread.ManagedThreadId;
+#if UNITY_IOS && !UNITY_EDITOR
+            IosSend("initialize", JsonUtility.ToJson(config ?? new KetchConfig()));
+            return;
+#else
+            if (Application.platform != RuntimePlatform.Android)
+                throw new PlatformNotSupportedException("Ketch requires Android or an iOS player.");
             using (var player = new AndroidJavaClass("com.unity3d.player.UnityPlayer"))
             using (var activity = player.GetStatic<AndroidJavaObject>("currentActivity"))
                 Call("initialize", activity, JsonUtility.ToJson(config ?? new KetchConfig()));
+#endif
         }
 
         void Call(string method, params object[] args)
         {
             if (Thread.CurrentThread.ManagedThreadId != threadId)
                 throw new InvalidOperationException("Call Ketch on Unity main thread.");
+#if UNITY_IOS && !UNITY_EDITOR
+            IosSend(method, IosArguments(args));
+#else
             using (var bridge = new AndroidJavaClass(Bridge)) bridge.CallStatic(method, args);
+#endif
         }
 
         [Preserve] sealed class Callback : AndroidJavaProxy
@@ -74,6 +83,11 @@ namespace Ketch.Unity
 
         Task<T> Invoke<T>(string method, Func<string,T> parse, params object[] args)
         {
+#if UNITY_IOS && !UNITY_EDITOR
+            if (Thread.CurrentThread.ManagedThreadId != threadId)
+                throw new InvalidOperationException("Call Ketch on Unity main thread.");
+            return IosInvoke(method, parse, args);
+#else
             var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
             Callback cb = null;
             cb = new Callback((json, error) => main.Post(_ =>
@@ -91,6 +105,7 @@ namespace Ketch.Unity
             try { Call(method, all); }
             catch (Exception e) { pending.Remove(cb); tcs.TrySetException(e); }
             return tcs.Task;
+#endif
         }
 
         static string Quote(string value)
@@ -148,21 +163,33 @@ namespace Ketch.Unity
         public Task<DownloadInfo[]> QueryAsync(int[] ids) => Invoke("queryIds", ParseItems, (object)ids);
         public Task<DownloadInfo[]> QueryAsync(string[] tags) => Invoke("queryTags", ParseItems, (object)tags);
         public Task<DownloadInfo[]> QueryAsync(DownloadStatus[] statuses) => Invoke("queryStatuses", ParseItems, (object)Array.ConvertAll(statuses, x => x.ToString()));
+        static object ProbeHeaders(Dictionary<string,string> headers)
+        {
+#if UNITY_IOS && !UNITY_EDITOR
+            return headers;
+#else
+            return HeaderJson(headers);
+#endif
+        }
         public Task<long> ContentLengthAsync(string url, Dictionary<string,string> headers = null) =>
-            Invoke("contentLength", s => JsonUtility.FromJson<LengthResult>(s).length, url, HeaderJson(headers));
+            Invoke("contentLength", s => JsonUtility.FromJson<LengthResult>(s).length, url, ProbeHeaders(headers));
         public Task<bool> ContentValidAsync(string url, string etag, Dictionary<string,string> headers = null) =>
-            Invoke("contentValid", s => JsonUtility.FromJson<ValidResult>(s).valid, url, etag, HeaderJson(headers));
+            Invoke("contentValid", s => JsonUtility.FromJson<ValidResult>(s).valid, url, etag, ProbeHeaders(headers));
 
-        // Emits complete Room snapshots, including the initial state.
+        // Emits complete download snapshots, including the initial state.
         // Dispose on the Unity main thread to stop observation, not downloads.
         public IDisposable SubscribeAll(Action<DownloadInfo[]> onChanged, Action<Exception> onError = null)
         {
             if (onChanged == null) throw new ArgumentNullException(nameof(onChanged));
             if (Thread.CurrentThread.ManagedThreadId != threadId)
                 throw new InvalidOperationException("Subscribe on Unity main thread.");
+#if UNITY_IOS && !UNITY_EDITOR
+            return new IosSubscription(onChanged, onError);
+#else
             var subscription = new Subscription(this, onChanged, onError);
             subscription.Start();
             return subscription;
+#endif
         }
 
         sealed class Subscription : IDisposable

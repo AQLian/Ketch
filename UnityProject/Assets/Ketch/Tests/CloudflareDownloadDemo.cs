@@ -15,8 +15,13 @@ public sealed class CloudflareDownloadDemo : MonoBehaviour
 
     void Start()
     {
-        if (Application.platform != RuntimePlatform.Android) { message = "Run on Android device."; return; }
+        if (Application.platform != RuntimePlatform.Android && Application.platform != RuntimePlatform.IPhonePlayer)
+        {
+            message = "Run on an Android or iOS device.";
+            return;
+        }
         try {
+            if (Application.platform == RuntimePlatform.Android)
             using (var version = new AndroidJavaClass("android.os.Build$VERSION"))
                 if (version.GetStatic<int>("SDK_INT") >= 33 &&
                     !UnityEngine.Android.Permission.HasUserAuthorizedPermission("android.permission.POST_NOTIFICATIONS"))
@@ -35,7 +40,7 @@ public sealed class CloudflareDownloadDemo : MonoBehaviour
             Directory.CreateDirectory(dir);
             for (int i = 0; i < count; i++) {
                 var id = await client.DownloadAsync(new DownloadRequest {
-                    Url = Endpoint + bytes,
+                    Url = Endpoint + bytes + (Application.platform == RuntimePlatform.IPhonePlayer ? "&job=" + Guid.NewGuid().ToString("N") : ""),
                     Path = dir,
                     FileName = Guid.NewGuid().ToString("N") + ".bin",
                     Tag = "cloudflare-test",

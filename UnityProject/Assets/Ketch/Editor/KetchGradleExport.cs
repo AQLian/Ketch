@@ -1,3 +1,4 @@
+#if !UNITY_IOS
 using System;
 using System.IO;
 using UnityEditor.Android;
@@ -60,3 +61,4 @@ dependencies {
         }
     }
 }
+#endif

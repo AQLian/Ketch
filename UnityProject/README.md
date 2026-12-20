@@ -1,5 +1,7 @@
 # Ketch Unity source integration (work in progress)
 
+[iOS / Tiercel setup and device checks](iOS-Tiercel.md) — Unity 2021.3, iOS 12+, Swift Package Manager. The following build notes cover Android.
+
 Open UnityProject in Unity 2021.3.45f1. Install Android Build Support and export an Android Gradle project. The editor postprocessor copies the repository's ketch/src/main into a separate Gradle module and adds a project dependency to unityLibrary. No precompiled AAR is required for this approach.
 
 **Important:** Unity 2021.3's bundled Gradle/AGP is older than the upstream Ketch toolchain (AGP 8.5.2, Kotlin 2.0, KSP). This scaffold is not yet build-ready. The exported project must be migrated to a compatible external JDK 17 / Gradle 8.7 / AGP 8.5.2 toolchain, with Kotlin Android and serialization 2.0.0 and KSP 2.0.0-1.0.23 declared at root, Google and Maven Central repositories, and namespaces for Unity modules. Do not assume the stock Unity Build button works yet.
